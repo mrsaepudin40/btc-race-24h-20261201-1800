@@ -90,61 +90,84 @@ class Bot:
         if not self.closes:
             return []
         close = self.closes[-1]
-
         if held > 0:
-            if not self.in_pos:
-                # Position just appeared (our buy filled): start the trail.
-                self.in_pos = True
-                self.peak_close = close
-            if close > self.peak_close:
-                self.peak_close = close
-            if close * BPS <= self.peak_close * (BPS - TRAIL_BPS):
-                # Trailing stop hit: sell everything, and latch the
-                # no-reentry flag so no later breakout can buy again.
-                # in_pos stays True until the account confirms the
-                # position is gone, so a slippage-rejected sell is
-                # retried on the next bar.
-                self.no_reentry = True
-                return [{
-                    "side": "sell",
-                    "client_id": self.client_id(),
-                    "symbol": SYMBOL,
-                    "qty": str(held),
-                    "max_slippage_bps": SELL_SLIPPAGE_BPS,
-                }]
-            return []
+            return self._exit_orders(close, held)
+        return self._entry_orders()
 
-        # Flat: the position is gone (or was never held).
+    def _exit_orders(self, close, held):
+        """While holding: ride the peak close, sell on a 100 bps pullback."""
+        if not self.in_pos:
+            # Position just appeared (our buy filled): start the trail.
+            self.in_pos = True
+            self.peak_close = close
+        if close > self.peak_close:
+            self.peak_close = close
+        if close * BPS <= self.peak_close * (BPS - TRAIL_BPS):
+            # Trailing stop hit: sell everything, and latch the
+            # no-reentry flag so no later breakout can buy again.
+            # in_pos stays True until the account confirms the
+            # position is gone, so a slippage-rejected sell is
+            # retried on the next bar.
+            self.no_reentry = True
+            return [self._sell_order(held)]
+        return []
+
+    def _entry_orders(self):
+        """Flat: insurance first, then the breakout — unless latched."""
+        # The position is gone (or was never held).
         self.in_pos = False
         if self.cash <= 0:
             return []
-
         # Guardrail insurance: no fill yet and the window is running out.
+        # When it is armed, its verdict stands alone: no breakout is
+        # attempted on the same batch even if the insurance cannot fire.
         if self.trades == 0 and self.scored_seen >= INSURANCE_BAR:
-            amount = min(INSURANCE_NOTIONAL, self.cash)
-            if amount >= 1_000_000:  # at least $1, the minimum buy
-                return [{
-                    "side": "buy",
-                    "client_id": self.client_id(),
-                    "symbol": SYMBOL,
-                    "notional_quote_units": str(amount),
-                    "max_slippage_bps": BUY_SLIPPAGE_BPS,
-                }]
-            return []
+            order = self._insurance_order()
+            return [order] if order is not None else []
+        order = self._breakout_order()
+        return [order] if order is not None else []
 
-        # Breakout entry: close clears the 60-bar high by 20 bps.
+    def _insurance_order(self):
+        """A $100 buy and hold, so the >= 1 trade guardrail is met."""
+        amount = min(INSURANCE_NOTIONAL, self.cash)
+        if amount >= 1_000_000:  # at least $1, the minimum buy
+            return {
+                "side": "buy",
+                "client_id": self.client_id(),
+                "symbol": SYMBOL,
+                "notional_quote_units": str(amount),
+                "max_slippage_bps": BUY_SLIPPAGE_BPS,
+            }
+        return None
+
+    def _breakout_order(self):
+        """Breakout entry: close clears the 60-bar high by 20 bps."""
         # Blocked for good once the trailing stop has sold once.
-        if not self.no_reentry and len(self.closes) >= LOOKBACK_BARS + 1:
-            high = max(self.closes[-LOOKBACK_BARS - 1:-1])
-            if close * BPS >= high * (BPS + ENTRY_BPS):
-                return [{
-                    "side": "buy",
-                    "client_id": self.client_id(),
-                    "symbol": SYMBOL,
-                    "notional_quote_units": str(self.cash),
-                    "max_slippage_bps": BUY_SLIPPAGE_BPS,
-                }]
-        return []
+        if self.no_reentry:
+            return None
+        if len(self.closes) < LOOKBACK_BARS + 1:
+            return None
+        close = self.closes[-1]
+        high = max(self.closes[-LOOKBACK_BARS - 1:-1])
+        if close * BPS >= high * (BPS + ENTRY_BPS):
+            return {
+                "side": "buy",
+                "client_id": self.client_id(),
+                "symbol": SYMBOL,
+                "notional_quote_units": str(self.cash),
+                "max_slippage_bps": BUY_SLIPPAGE_BPS,
+            }
+        return None
+
+    def _sell_order(self, held):
+        """Sell the whole position at the trailing stop."""
+        return {
+            "side": "sell",
+            "client_id": self.client_id(),
+            "symbol": SYMBOL,
+            "qty": str(held),
+            "max_slippage_bps": SELL_SLIPPAGE_BPS,
+        }
 
 
 def main():
