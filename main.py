@@ -51,12 +51,17 @@ class Bot:
     def __init__(self, hello):
         self.cash = int(hello["capital"]["quote_units"])
         self.warmup_bars = int(hello.get("warmup_bars") or 0)
-        self.closes = []        # raw-unit closes of CBBTC, oldest first
+        # Market history: raw-unit closes of CBBTC, oldest first.
+        self.closes = []
+        # Progress through the scored window.
         self.scored_seen = 0    # non-warmup batches answered so far
-        self.trades = 0         # filled orders (the final flatten is excluded)
-        self.in_pos = False     # a position is currently held (per account)
+        # Trade bookkeeping: filled orders, excluding the final flatten.
+        self.trades = 0
+        # Position state, tracked from the account the harness reports.
+        self.in_pos = False     # a position is currently held
         self.peak_close = 0     # highest raw-unit close since entry
-        self.no_reentry = False  # latched True once the trailing stop sells
+        # Latch: set once the trailing stop sells; blocks every re-entry.
+        self.no_reentry = False
         self.next_id = 1        # client-id counter ("o1", "o2", ...)
 
     def client_id(self):
