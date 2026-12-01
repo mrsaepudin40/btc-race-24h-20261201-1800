@@ -66,21 +66,34 @@ class Bot:
 
     def apply_batch(self, batch):
         """Fold a batch in: fills, account, then the new bar."""
-        for fill in batch.get("fills") or []:
-            if fill.get("status") == "filled":
-                cid = fill.get("client_id") or ""
-                if not cid.startswith("_"):
-                    self.trades += 1
-        account = batch["account"]
+        self._count_fills(batch.get("fills") or [])
+        held = self._read_account(batch["account"])
+        self._append_bars(batch.get("bars") or [])
+        return held
+
+    def _count_fills(self, fills):
+        """Count our own filled orders; the final flatten is excluded."""
+        for fill in fills:
+            if fill.get("status") != "filled":
+                continue
+            cid = fill.get("client_id") or ""
+            if not cid.startswith("_"):
+                self.trades += 1
+
+    def _read_account(self, account):
+        """Take cash and the held qty from the reported account."""
         self.cash = int(account["cash_quote_units"])
         held = 0
         for pos in account.get("positions") or []:
             if pos.get("symbol") == SYMBOL:
                 held = int(pos["qty"])
-        for bar in batch.get("bars") or []:
+        return held
+
+    def _append_bars(self, bars):
+        """Append this batch's CBBTC closes to the price history."""
+        for bar in bars:
             if bar.get("symbol") == SYMBOL:
                 self.closes.append(int(bar["c"]))
-        return held
 
     def decide(self, seq, held):
         """The orders for this batch (possibly none)."""
